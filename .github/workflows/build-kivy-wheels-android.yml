@@ -99,7 +99,7 @@ jobs:
               all_sos = [n for n in names if n.endswith(".so")]
               for name in all_sos:
                   data = z.read(name)
-                  assert data[:4] == b"\\x7fELF", f"not ELF: {name}"
+                  assert data[:4] == b"\x7fELF", f"not ELF: {name}"
                   assert data[4] == 2, f"not ELF64: {name}"
                   endian = "<" if data[5] == 1 else ">"
                   machine, = struct.unpack_from(endian + "H", data, 18)
