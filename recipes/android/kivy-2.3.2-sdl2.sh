@@ -98,12 +98,8 @@ python3 "$HERE/lib/kivy_precythonize.py" "$KIVY_SRC"
 export CIBW_PLATFORM=android
 export CIBW_BUILD_FRONTEND=build
 
-# cp314 is still a prerelease as far as cibuildwheel is concerned, so without
-# this the selector resolves to `enable=frozenset()`, matches nothing, and
-# cibuildwheel exits having built zero wheels — which reads like a bad build
-# pattern rather than a missing opt-in. This is what the arm64 job was missing
-# while x86_64 happened to work.
-export CIBW_ENABLE=cpython-prerelease
+# Both requested CPython minor lines are stable releases. The explicit
+# CIBW_BUILD selector below keeps the matrix restricted to these two ABIs.
 export CIBW_ARCHS="$CIBW_ABI"
 PYTHON_MINOR="${PYTHON_MINOR:?set PYTHON_MINOR to 3.13 or 3.14}"
 case "$PYTHON_MINOR" in
