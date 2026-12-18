@@ -1,0 +1,18 @@
+Third-party build recipe attribution
+====================================
+
+The Android Kivy 2.3.2 / SDL2 wheel-build scripts in this directory are
+adapted from Elliot Garbus' kivy-mobile-wheels repository:
+
+https://github.com/ElliotGarbus/kivy-mobile-wheels
+Upstream commit: aca7910c0fbbb8e845c3693395b3d4cc4d308828
+
+The upstream repository is MIT licensed. Its LICENSE is included here.
+Adaptations for PySpace:
+- ARM64 only
+- Android API level 30
+- CPython 3.13 and 3.14 matrix
+- PySpace-specific artifact validation and packaging
+
+Kivy itself remains under its own upstream license and is downloaded from
+PyPI by a SHA-256-pinned source distribution.
