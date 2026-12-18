@@ -1,0 +1,125 @@
+name: Build Kivy 2.3.2 Android ARM64 pip wheels
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - kivy-wheels-android-api30
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Kivy 2.3.2 / CPython ${{ matrix.python_minor }} / android_30_arm64_v8a
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python_minor: "3.13"
+          - python_minor: "3.14"
+    env:
+      ANDROID_API_LEVEL: "30"
+      PYTHON_MINOR: ${{ matrix.python_minor }}
+      BUILD_ROOT: ${{ runner.temp }}/kivy-android-wheel-build
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake curl ninja-build pkg-config unzip zip
+
+      - name: Install Android NDK and CMake
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-35 ndk;27.3.13750724 cmake;3.22.1
+
+      - name: Export pinned NDK path
+        run: |
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.3.13750724" >> "$GITHUB_ENV"
+          test -f "$ANDROID_HOME/ndk/27.3.13750724/build/cmake/android.toolchain.cmake"
+
+      - name: Provide /system/bin/sh required by Android CPython build hooks
+        run: |
+          sudo mkdir -p /system/bin
+          sudo ln -sf /bin/sh /system/bin/sh
+          test -x /system/bin/sh
+
+      - name: Build SDL2 native libraries for Android API 30
+        run: |
+          bash recipes/android/sdl2.sh arm64-v8a "$BUILD_ROOT"
+
+      - name: Cross-build Kivy wheel with cibuildwheel
+        run: |
+          bash recipes/android/kivy-2.3.2-sdl2.sh arm64-v8a "$BUILD_ROOT"
+
+      - name: Validate wheel tag, metadata, ELF architecture and native payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          WHEEL="$(find "$BUILD_ROOT/wheelhouse" -maxdepth 1 -type f -name "Kivy-2.3.2-cp${PYTHON_MINOR/./}-cp${PYTHON_MINOR/./}-android_30_arm64_v8a.whl" -print -quit)"
+          test -n "$WHEEL"
+          python - "$WHEEL" "$PYTHON_MINOR" <<'PY'
+          import pathlib, struct, sys, zipfile
+          from email.parser import Parser
+
+          wheel = pathlib.Path(sys.argv[1])
+          minor = sys.argv[2]
+          expected_tag = f"cp{minor.replace('.', '')}-cp{minor.replace('.', '')}-android_30_arm64_v8a"
+          with zipfile.ZipFile(wheel) as z:
+              names = z.namelist()
+              metadata_name = next(n for n in names if n.endswith(".dist-info/METADATA"))
+              wheel_name = next(n for n in names if n.endswith(".dist-info/WHEEL"))
+              metadata = Parser().parsestr(z.read(metadata_name).decode())
+              wheel_meta = z.read(wheel_name).decode()
+              assert metadata["Name"].lower() == "kivy", metadata["Name"]
+              assert metadata["Version"] == "2.3.2", metadata["Version"]
+              assert f"Tag: {expected_tag}" in wheel_meta, wheel_meta
+              assert "Root-Is-Purelib: false" in wheel_meta
+              libs = {pathlib.PurePosixPath(n).name for n in names
+                      if n.startswith(".libs/") and n.endswith(".so")}
+              required = {"libSDL2.so", "libSDL2_image.so",
+                          "libSDL2_mixer.so", "libSDL2_ttf.so"}
+              assert required <= libs, f"missing SDL payload: {required-libs}"
+              extensions = [n for n in names if n.endswith(".so") and
+                            not n.startswith(".libs/")]
+              assert len(extensions) >= 30, f"only {len(extensions)} Kivy extensions"
+              all_sos = [n for n in names if n.endswith(".so")]
+              for name in all_sos:
+                  data = z.read(name)
+                  assert data[:4] == b"\\x7fELF", f"not ELF: {name}"
+                  assert data[4] == 2, f"not ELF64: {name}"
+                  endian = "<" if data[5] == 1 else ">"
+                  machine, = struct.unpack_from(endian + "H", data, 18)
+                  assert machine == 183, f"not AArch64: {name} machine={machine}"
+              print(f"Validated {wheel.name}: {len(extensions)} Kivy extensions, "
+                    f"{len(libs)} SDL/native libraries, ELF64/AArch64.")
+          PY
+
+          (
+            cd "$BUILD_ROOT/wheelhouse"
+            sha256sum *.whl | tee SHA256SUMS
+          )
+
+      - name: Upload pip-installable Kivy wheel and SDL Java glue
+        uses: actions/upload-artifact@v4
+        with:
+          name: kivy-2.3.2-cp${{ matrix.python_minor }}-android-30-arm64-wheel
+          path: |
+            ${{ env.BUILD_ROOT }}/wheelhouse/*.whl
+            ${{ env.BUILD_ROOT }}/wheelhouse/SHA256SUMS
+            recipes/android/sdl-glue/2.32.10/
+          if-no-files-found: error
+          retention-days: 14
