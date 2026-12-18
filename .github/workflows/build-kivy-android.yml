@@ -2,6 +2,9 @@ name: Build Kivy Android ARM64 candidates
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
 
 permissions:
   contents: read
