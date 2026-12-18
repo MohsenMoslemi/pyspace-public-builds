@@ -23,7 +23,6 @@ jobs:
     env:
       ANDROID_API_LEVEL: "30"
       PYTHON_MINOR: ${{ matrix.python_minor }}
-      BUILD_ROOT: ${{ runner.temp }}/kivy-android-wheel-build
     steps:
       - uses: actions/checkout@v4
 
@@ -35,6 +34,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+
+      - name: Set isolated build directory
+        run: echo "BUILD_ROOT=$RUNNER_TEMP/kivy-android-wheel-build" >> "$GITHUB_ENV"
 
       - name: Install host build tools
         run: |
