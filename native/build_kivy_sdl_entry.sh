@@ -25,9 +25,22 @@ NM="${NM:-$TOOLCHAIN/bin/llvm-nm}"
 [[ -x "$NM" ]] || { echo "Missing NDK llvm-nm: $NM" >&2; exit 3; }
 [[ -f "$JNI_INCLUDE/jni.h" ]] || { echo "Missing NDK jni.h: $JNI_INCLUDE/jni.h" >&2; exit 3; }
 
-"$READELF" -h "$SDL2_LIB" | grep -q 'Machine:.*AArch64' || {
-  echo "SDL2 must be an AArch64 ELF library: $SDL2_LIB" >&2; exit 5;
-}
+python3 - "$SDL2_LIB" <<'PY'
+import pathlib, struct, sys
+path = pathlib.Path(sys.argv[1])
+header = path.read_bytes()[:20]
+valid = (
+    len(header) == 20
+    and header[:4] == b"\x7fELF"
+    and header[4] == 2
+    and header[5] == 1
+    and struct.unpack_from("<H", header, 18)[0] == 183
+)
+if not valid:
+    print("SDL2 ELF header rejected:", path, file=sys.stderr)
+    raise SystemExit(5)
+print("Verified SDL2 ELF64 little-endian AArch64:", path)
+PY
 "$READELF" -d "$SDL2_LIB" | grep -Fq 'Library soname: [libSDL2.so]' || {
   echo "SDL2 must declare DT_SONAME=libSDL2.so" >&2; exit 5;
 }
