@@ -88,9 +88,9 @@ jobs:
           JNI_INCLUDE="$TOOLCHAIN/sysroot/usr/include"
           SDL2_LIB="$SDL2_LIB_DIR/libSDL2.so"
           test -f "$JNI_INCLUDE/jni.h"
-          "$READELF" -h "$SDL2_LIB" | grep -q 'Machine:.*AArch64'
-          "$READELF" -d "$SDL2_LIB" | grep -Fq 'Library soname: [libSDL2.so]'
-          "$NM" -D --defined-only "$SDL2_LIB" | grep -Eq ' SDL_AndroidGetJNIEnv$'
+          "$READELF" -h "$SDL2_LIB" | grep 'Machine:.*AArch64' >/dev/null
+          "$READELF" -d "$SDL2_LIB" | grep -F 'Library soname: [libSDL2.so]' >/dev/null
+          "$NM" -D --defined-only "$SDL2_LIB" | grep -E ' SDL_AndroidGetJNIEnv$' >/dev/null
 
           cat > "$RUNNER_TEMP/kivy_sdl_main.c" <<'C_SOURCE'
           #include <jni.h>
@@ -173,12 +173,12 @@ jobs:
             "$RUNNER_TEMP/kivy_sdl_main.c" -lSDL2
 
           SHIM="$RUNNER_TEMP/kivy-sdl-shim/libpyspace_kivy_main.so"
-          "$READELF" -h "$SHIM" | grep -q 'Machine:.*AArch64'
-          "$READELF" -d "$SHIM" | grep -Fq 'Library runpath: [$ORIGIN]'
-          "$READELF" -d "$SHIM" | grep -Fq 'Shared library: [libSDL2.so]'
-          "$NM" -D --defined-only "$SHIM" | grep -Eq ' [T] SDL_main$'
-          "$NM" -D --defined-only "$SHIM" | grep -Eq ' [T] JNI_OnLoad$'
-          "$NM" -D --defined-only "$SHIM" | grep -Eq ' [T] JNI_OnUnload$'
+          "$READELF" -h "$SHIM" | grep 'Machine:.*AArch64' >/dev/null
+          "$READELF" -d "$SHIM" | grep -F 'Library runpath: [$ORIGIN]' >/dev/null
+          "$READELF" -d "$SHIM" | grep -F 'Shared library: [libSDL2.so]' >/dev/null
+          "$NM" -D --defined-only "$SHIM" | grep -E ' [T] SDL_main$' >/dev/null
+          "$NM" -D --defined-only "$SHIM" | grep -E ' [T] JNI_OnLoad$' >/dev/null
+          "$NM" -D --defined-only "$SHIM" | grep -E ' [T] JNI_OnUnload$' >/dev/null
           "$READELF" -lW "$SHIM" | awk '
             function hexnum(v, i,d,r) { sub(/^0x/,"",v); r=0; for(i=1;i<=length(v);i++){d=index("0123456789abcdef",tolower(substr(v,i,1)))-1;if(d<0)return -1;r=r*16+d} return r }
             function power2(v) { if(v<1)return 0; while(v>1){if(v%2)return 0;v=int(v/2)} return 1 }
