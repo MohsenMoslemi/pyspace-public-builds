@@ -96,13 +96,14 @@ jobs:
 
       - name: Build PySpace SDL JNI entry shim
         env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.3.13750724
           ANDROID_API_LEVEL: "30"
           SDL2_LIB_DIR: ${{ github.workspace }}/p4a-export/libs/arm64-v8a
           OUTPUT_DIR: ${{ runner.temp }}/pyspace-kivy-shim-${{ matrix.python_minor }}
           INSTALL_TO_SDL2_LIBS: "1"
         run: |
           set -euxo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.3.13750724"
+          test -d "$ANDROID_NDK_HOME"
           test -f "$SDL2_LIB_DIR/libSDL2.so"
           bash native/build_kivy_sdl_entry.sh
           test -s "$SDL2_LIB_DIR/libpyspace_kivy_main.so"
