@@ -94,6 +94,20 @@ jobs:
           set -euxo pipefail
           p4a export_dist --bootstrap=sdl2 --requirements="python3==$PYTHON_VERSION,kivy==2.3.2" --arch=arm64-v8a --ndk-api=30 --android_api=35 --sdk_dir="$ANDROID_HOME" --ndk_dir="$ANDROID_HOME/ndk/27.3.13750724" --storage-dir="$RUNNER_TEMP/p4a-kivy-$PYTHON_MINOR" --dist_name="pyspace_kivy_$PYTHON_MINOR" --debug "$GITHUB_WORKSPACE/p4a-export"
 
+      - name: Build PySpace SDL JNI entry shim
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.3.13750724
+          ANDROID_API_LEVEL: "30"
+          SDL2_LIB_DIR: ${{ github.workspace }}/p4a-export/libs/arm64-v8a
+          OUTPUT_DIR: ${{ runner.temp }}/pyspace-kivy-shim-${{ matrix.python_minor }}
+          INSTALL_TO_SDL2_LIBS: "1"
+        run: |
+          set -euxo pipefail
+          test -f "$SDL2_LIB_DIR/libSDL2.so"
+          bash native/build_kivy_sdl_entry.sh
+          test -s "$SDL2_LIB_DIR/libpyspace_kivy_main.so"
+          sha256sum "$SDL2_LIB_DIR/libpyspace_kivy_main.so"
+          
       - name: Curate runtime package and audit every ELF
         env:
           PYTHON_VERSION: ${{ matrix.python_version }}
@@ -121,6 +135,7 @@ jobs:
               libs / "libSDL2_image.so",
               libs / "libSDL2_mixer.so",
               libs / "libSDL2_ttf.so",
+              libs / "libpyspace_kivy_main.so",
           ]
           missing = [str(p) for p in required if not p.exists()]
           if missing: raise SystemExit("Missing required runtime inputs: " + ", ".join(missing))
@@ -188,6 +203,7 @@ jobs:
                   "Build workspace, obj/local, jni source trees, test fixtures and non-Android frameworks are intentionally excluded.",
                   "ELF files not targeting AArch64 were excluded from the Python bundle.",
                   "libsqlite3.so RUNPATH was changed to $ORIGIN because its private dependency directory is libs/arm64-v8a.",
+                  "libpyspace_kivy_main.so was built against the exact p4a SDL2 library and placed beside it.",
                   "This is a curated runtime candidate, not yet validated inside the PySpace Android app."
               ]
           }
