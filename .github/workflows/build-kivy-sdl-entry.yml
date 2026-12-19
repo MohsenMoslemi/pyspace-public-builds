@@ -1,0 +1,188 @@
+name: Build PySpace Kivy SDL entry shim
+
+on:
+  workflow_dispatch:
+    inputs:
+      wheel_artifact_id:
+        description: Existing Kivy wheel artifact ID from the successful build (no wheel rebuild)
+        required: true
+        type: string
+        default: "17300333841"
+      python_version:
+        description: CPython version represented by the selected artifact
+        required: true
+        type: choice
+        options: ["3.13", "3.14"]
+        default: "3.13"
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  build-entry-shim:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ANDROID_API_LEVEL: "30"
+      NDK_VERSION: "27.3.13750724"
+      WHEEL_ARTIFACT_ID: ${{ inputs.wheel_artifact_id }}
+      PYTHON_VERSION: ${{ inputs.python_version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Android NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ndk;27.3.13750724
+
+      - name: Set NDK toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          test -x "$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+
+      - name: Download the already-built Kivy wheel artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/kivy-wheel-artifact"
+          curl --fail --location --silent --show-error \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$WHEEL_ARTIFACT_ID/zip" \
+            -o "$RUNNER_TEMP/kivy-wheel-artifact/artifact.zip"
+          unzip -q "$RUNNER_TEMP/kivy-wheel-artifact/artifact.zip" -d "$RUNNER_TEMP/kivy-wheel-artifact/unpacked"
+          WHEEL="$(find "$RUNNER_TEMP/kivy-wheel-artifact/unpacked" -type f -name "Kivy-2.3.2-cp${PYTHON_VERSION/./}-cp${PYTHON_VERSION/./}-android_30_arm64_v8a.whl" -print -quit)"
+          test -n "$WHEEL"
+          echo "KIVY_WHEEL=$WHEEL" >> "$GITHUB_ENV"
+          echo "SDL2_LIB_DIR=$RUNNER_TEMP/kivy-sdl-libs" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/kivy-sdl-libs"
+          unzip -p "$WHEEL" .libs/libSDL2.so > "$RUNNER_TEMP/kivy-sdl-libs/libSDL2.so"
+          test -s "$RUNNER_TEMP/kivy-sdl-libs/libSDL2.so"
+          sha256sum "$RUNNER_TEMP/kivy-sdl-libs/libSDL2.so"
+
+      - name: Build JNI SDL entry shim against the exact wheel SDL2
+        shell: bash
+        run: |
+          set -euo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          CLANG="$TOOLCHAIN/bin/clang"
+          READELF="$TOOLCHAIN/bin/llvm-readelf"
+          NM="$TOOLCHAIN/bin/llvm-nm"
+          JNI_INCLUDE="$TOOLCHAIN/sysroot/usr/include"
+          SDL2_LIB="$SDL2_LIB_DIR/libSDL2.so"
+          test -f "$JNI_INCLUDE/jni.h"
+          "$READELF" -h "$SDL2_LIB" | grep -q 'Machine:.*AArch64'
+          "$READELF" -d "$SDL2_LIB" | grep -Fq 'Library soname: [libSDL2.so]'
+          "$NM" -D --defined-only "$SDL2_LIB" | grep -Eq ' SDL_AndroidGetJNIEnv$'
+
+          cat > "$RUNNER_TEMP/kivy_sdl_main.c" <<'C_SOURCE'
+          #include <jni.h>
+          #if defined(__GNUC__)
+          #define PYSPACE_EXPORT __attribute__((visibility("default")))
+          #else
+          #define PYSPACE_EXPORT
+          #endif
+          extern JNIEnv *SDL_AndroidGetJNIEnv(void);
+          static JavaVM *g_vm = NULL;
+          static jclass g_bridge_class = NULL;
+          static jmethodID g_run_next = NULL;
+
+          PYSPACE_EXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
+              (void)reserved;
+              if (vm == NULL) return JNI_ERR;
+              JNIEnv *env = NULL;
+              if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK || env == NULL) return JNI_ERR;
+              jclass local_bridge = (*env)->FindClass(env, "com/codespace/ide/runtime/SdlKivyExecutionBridge");
+              if (local_bridge == NULL || (*env)->ExceptionCheck(env)) {
+                  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+                  return JNI_ERR;
+              }
+              jclass global_bridge = (jclass)(*env)->NewGlobalRef(env, local_bridge);
+              (*env)->DeleteLocalRef(env, local_bridge);
+              if (global_bridge == NULL || (*env)->ExceptionCheck(env)) {
+                  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+                  return JNI_ERR;
+              }
+              jmethodID run_next = (*env)->GetStaticMethodID(env, global_bridge, "runNext", "()Z");
+              if (run_next == NULL || (*env)->ExceptionCheck(env)) {
+                  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+                  (*env)->DeleteGlobalRef(env, global_bridge);
+                  return JNI_ERR;
+              }
+              g_vm = vm;
+              g_bridge_class = global_bridge;
+              g_run_next = run_next;
+              return JNI_VERSION_1_6;
+          }
+
+          PYSPACE_EXPORT void JNI_OnUnload(JavaVM *vm, void *reserved) {
+              (void)reserved;
+              if (vm == NULL) return;
+              JNIEnv *env = NULL;
+              if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) == JNI_OK && env != NULL) {
+                  if (g_bridge_class != NULL) (*env)->DeleteGlobalRef(env, g_bridge_class);
+              }
+              g_bridge_class = NULL;
+              g_run_next = NULL;
+              g_vm = NULL;
+          }
+
+          PYSPACE_EXPORT int SDL_main(int argc, char **argv) {
+              (void)argc;
+              (void)argv;
+              if (g_vm == NULL || g_bridge_class == NULL || g_run_next == NULL) return 10;
+              JNIEnv *env = SDL_AndroidGetJNIEnv();
+              if (env == NULL) return 11;
+              for (;;) {
+                  jboolean keep_running = (*env)->CallStaticBooleanMethod(env, g_bridge_class, g_run_next);
+                  if ((*env)->ExceptionCheck(env)) {
+                      (*env)->ExceptionDescribe(env);
+                      (*env)->ExceptionClear(env);
+                      return 12;
+                  }
+                  if (keep_running != JNI_TRUE) break;
+              }
+              return 0;
+          }
+          C_SOURCE
+
+          mkdir -p "$RUNNER_TEMP/kivy-sdl-shim"
+          "$CLANG" --target="aarch64-linux-android${ANDROID_API_LEVEL}" -O2 -fPIC -shared \
+            -I"$JNI_INCLUDE" -L"$SDL2_LIB_DIR" \
+            -Wl,-soname,libpyspace_kivy_main.so -Wl,-rpath,'$ORIGIN' \
+            -Wl,-rpath-link,"$SDL2_LIB_DIR" -Wl,--no-undefined \
+            -Wl,--build-id=sha1 -Wl,-z,max-page-size=16384 \
+            -o "$RUNNER_TEMP/kivy-sdl-shim/libpyspace_kivy_main.so" \
+            "$RUNNER_TEMP/kivy_sdl_main.c" -lSDL2
+
+          SHIM="$RUNNER_TEMP/kivy-sdl-shim/libpyspace_kivy_main.so"
+          "$READELF" -h "$SHIM" | grep -q 'Machine:.*AArch64'
+          "$READELF" -d "$SHIM" | grep -Fq 'Library runpath: [$ORIGIN]'
+          "$READELF" -d "$SHIM" | grep -Fq 'Shared library: [libSDL2.so]'
+          "$NM" -D --defined-only "$SHIM" | grep -Eq ' [T] SDL_main$'
+          "$NM" -D --defined-only "$SHIM" | grep -Eq ' [T] JNI_OnLoad$'
+          "$NM" -D --defined-only "$SHIM" | grep -Eq ' [T] JNI_OnUnload$'
+          "$READELF" -lW "$SHIM" | awk '
+            function hexnum(v, i,d,r) { sub(/^0x/,"",v); r=0; for(i=1;i<=length(v);i++){d=index("0123456789abcdef",tolower(substr(v,i,1)))-1;if(d<0)return -1;r=r*16+d} return r }
+            function power2(v) { if(v<1)return 0; while(v>1){if(v%2)return 0;v=int(v/2)} return 1 }
+            $1=="LOAD" { n++; a=hexnum($NF); if(a<16384 || !power2(a)) bad=1 }
+            END { if(n==0 || bad) exit 1 }
+          '
+          chmod 644 "$SHIM"
+          sha256sum "$SHIM" | tee "$RUNNER_TEMP/kivy-sdl-shim/SHA256SUMS"
+          "$READELF" -d "$SHIM"
+
+      - name: Upload verified SDL entry shim
+        uses: actions/upload-artifact@v4
+        with:
+          name: pyspace-kivy-sdl-entry-cp${{ inputs.python_version }}-android30-arm64
+          path: |
+            ${{ runner.temp }}/kivy-sdl-shim/libpyspace_kivy_main.so
+            ${{ runner.temp }}/kivy-sdl-shim/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
