@@ -2,9 +2,6 @@ name: Build Kivy 2.3.2 Android ARM64 pip wheels
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - kivy-wheels-android-api30
 permissions:
   contents: read
 
