@@ -25,13 +25,21 @@ permissions:
 
 jobs:
   build-entry-shim:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python_version: "3.13"
+            wheel_artifact_id: "17300333841"
+          - python_version: "3.14"
+            wheel_artifact_id: "17300861178"
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       ANDROID_API_LEVEL: "30"
       NDK_VERSION: "27.3.13750724"
-      WHEEL_ARTIFACT_ID: ${{ inputs.wheel_artifact_id }}
-      PYTHON_VERSION: ${{ inputs.python_version }}
+      WHEEL_ARTIFACT_ID: ${{ matrix.wheel_artifact_id }}
+      PYTHON_VERSION: ${{ matrix.python_version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -184,7 +192,7 @@ jobs:
       - name: Upload verified SDL entry shim
         uses: actions/upload-artifact@v4
         with:
-          name: pyspace-kivy-sdl-entry-cp${{ inputs.python_version }}-android30-arm64
+          name: pyspace-kivy-sdl-entry-cp${{ matrix.python_version }}-android30-arm64
           path: |
             ${{ runner.temp }}/kivy-sdl-shim/libpyspace_kivy_main.so
             ${{ runner.temp }}/kivy-sdl-shim/SHA256SUMS
