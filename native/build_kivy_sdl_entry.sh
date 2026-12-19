@@ -65,7 +65,8 @@ esac
 ENTRY_LIB="$OUTPUT_DIR/libpyspace_kivy_main.so"
 "$READELF" -h "$ENTRY_LIB" | grep -q 'Machine:.*AArch64'
 "$READELF" -d "$ENTRY_LIB" | grep -Fq 'Library runpath: [$ORIGIN]'
-"$READELF" -d "$ENTRY_LIB" | grep -Fq 'Shared library: [libSDL2.so]'
+# This shim intentionally has no DT_NEEDED entry for SDL2: it calls only JNI
+# functions. SDL2 is loaded by SdlKivyActivity before SDLActivity invokes SDL_main.
 "$NM" -D --defined-only "$ENTRY_LIB" | grep -Eq ' [T] SDL_main$'
 "$NM" -D --defined-only "$ENTRY_LIB" | grep -Eq ' [T] JNI_OnLoad$'
 "$NM" -D --defined-only "$ENTRY_LIB" | grep -Eq ' [T] JNI_OnUnload$'
