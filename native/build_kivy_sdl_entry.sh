@@ -44,9 +44,8 @@ PY
 "$READELF" -d "$SDL2_LIB" | grep -Fq 'Library soname: [libSDL2.so]' || {
   echo "SDL2 must declare DT_SONAME=libSDL2.so" >&2; exit 5;
 }
-"$NM" -D --defined-only "$SDL2_LIB" | grep -Eq ' SDL_AndroidGetJNIEnv$' || {
-  echo "SDL2 does not export SDL_AndroidGetJNIEnv" >&2; exit 5;
-}
+# The shim obtains JNIEnv through the JavaVM passed to JNI_OnLoad.
+# Do not require SDL_AndroidGetJNIEnv: p4a's SDL2 shared object does not export it.
 
 mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR="$(realpath "$OUTPUT_DIR")"
@@ -57,12 +56,11 @@ esac
 
 "$CLANG" --target="aarch64-linux-android${API_LEVEL}" -O2 -fPIC -shared \
   -I"$JNI_INCLUDE" \
-  -L"$SDL2_LIB_DIR" \
   -Wl,-soname,libpyspace_kivy_main.so \
-  -Wl,-rpath,'$ORIGIN' -Wl,-rpath-link,"$SDL2_LIB_DIR" \
+  -Wl,-rpath,'$ORIGIN' \
   -Wl,--no-undefined -Wl,--build-id=sha1 -Wl,-z,max-page-size=16384 \
   -o "$OUTPUT_DIR/libpyspace_kivy_main.so" \
-  "$ROOT/native/kivy_sdl_main.c" -lSDL2
+  "$ROOT/native/kivy_sdl_main.c"
 
 ENTRY_LIB="$OUTPUT_DIR/libpyspace_kivy_main.so"
 "$READELF" -h "$ENTRY_LIB" | grep -q 'Machine:.*AArch64'
