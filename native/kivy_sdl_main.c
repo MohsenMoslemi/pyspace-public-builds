@@ -14,9 +14,6 @@
 #define PYSPACE_EXPORT
 #endif
 
-/* Exported by the exact SDL2 Android Java/native glue used by this Activity. */
-extern JNIEnv *SDL_AndroidGetJNIEnv(void);
-
 static JavaVM *g_vm = NULL;
 static jclass g_bridge_class = NULL;
 static jmethodID g_run_next = NULL;
@@ -77,18 +74,37 @@ PYSPACE_EXPORT int SDL_main(int argc, char **argv) {
 
     if (g_vm == NULL || g_bridge_class == NULL || g_run_next == NULL) return 10;
 
-    /* SDL's thread obtains its own JNIEnv; the cached class/method are VM-wide. */
-    JNIEnv *env = SDL_AndroidGetJNIEnv();
-    if (env == NULL) return 11;
+    /*
+     * Use the JavaVM supplied to JNI_OnLoad instead of depending on an SDL
+     * helper symbol that is not exported by the p4a SDL2 shared object.
+     */
+    JNIEnv *env = NULL;
+    jint env_status = (*g_vm)->GetEnv(g_vm, (void **)&env, JNI_VERSION_1_6);
+    int attached_here = 0;
 
+    if (env_status == JNI_EDETACHED) {
+        if ((*g_vm)->AttachCurrentThread(g_vm, &env, NULL) != JNI_OK || env == NULL) {
+            return 11;
+        }
+        attached_here = 1;
+    } else if (env_status != JNI_OK || env == NULL) {
+        return 11;
+    }
+
+    int result = 0;
     for (;;) {
         jboolean keep_running = (*env)->CallStaticBooleanMethod(env, g_bridge_class, g_run_next);
         if ((*env)->ExceptionCheck(env)) {
             (*env)->ExceptionDescribe(env);
             (*env)->ExceptionClear(env);
-            return 12;
+            result = 12;
+            break;
         }
         if (keep_running != JNI_TRUE) break;
     }
-    return 0;
+
+    if (attached_here && (*g_vm)->DetachCurrentThread(g_vm) != JNI_OK && result == 0) {
+        result = 13;
+    }
+    return result;
 }
