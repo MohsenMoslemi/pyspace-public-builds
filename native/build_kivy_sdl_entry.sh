@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Build PySpace's tiny SDL2 SDL_main entry library for Android ARM64/API 30+.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+API_LEVEL="${ANDROID_API_LEVEL:-30}"
+OUTPUT_DIR="${OUTPUT_DIR:?Set OUTPUT_DIR to a dedicated output directory}"
+SDL2_LIB_DIR="${SDL2_LIB_DIR:?Set SDL2_LIB_DIR to the Kivy wheel .libs directory}"
+ANDROID_NDK_HOME="${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to an installed Android NDK}"
+
+[[ "$API_LEVEL" =~ ^[0-9]+$ ]] && (( API_LEVEL >= 30 )) || {
+  echo "ANDROID_API_LEVEL must be >= 30" >&2; exit 2;
+}
+SDL2_LIB="$SDL2_LIB_DIR/libSDL2.so"
+[[ -f "$SDL2_LIB" ]] || { echo "Missing matching SDL2 library: $SDL2_LIB" >&2; exit 3; }
+
+HOST_TAG="${NDK_HOST_TAG:-linux-x86_64}"
+TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$HOST_TAG"
+CLANG="${CLANG:-$TOOLCHAIN/bin/clang}"
+JNI_INCLUDE="$TOOLCHAIN/sysroot/usr/include"
+READELF="${READELF:-$TOOLCHAIN/bin/llvm-readelf}"
+NM="${NM:-$TOOLCHAIN/bin/llvm-nm}"
+[[ -x "$CLANG" ]] || { echo "Missing NDK clang: $CLANG" >&2; exit 3; }
+[[ -x "$READELF" ]] || { echo "Missing NDK llvm-readelf: $READELF" >&2; exit 3; }
+[[ -x "$NM" ]] || { echo "Missing NDK llvm-nm: $NM" >&2; exit 3; }
+[[ -f "$JNI_INCLUDE/jni.h" ]] || { echo "Missing NDK jni.h: $JNI_INCLUDE/jni.h" >&2; exit 3; }
+
+"$READELF" -h "$SDL2_LIB" | grep -q 'Machine:.*AArch64' || {
+  echo "SDL2 must be an AArch64 ELF library: $SDL2_LIB" >&2; exit 5;
+}
+"$READELF" -d "$SDL2_LIB" | grep -Fq 'Library soname: [libSDL2.so]' || {
+  echo "SDL2 must declare DT_SONAME=libSDL2.so" >&2; exit 5;
+}
+"$NM" -D --defined-only "$SDL2_LIB" | grep -Eq ' SDL_AndroidGetJNIEnv$' || {
+  echo "SDL2 does not export SDL_AndroidGetJNIEnv" >&2; exit 5;
+}
+
+mkdir -p "$OUTPUT_DIR"
+OUTPUT_DIR="$(realpath "$OUTPUT_DIR")"
+case "$OUTPUT_DIR" in
+  "$ROOT"|"$ROOT"/*|"$SDL2_LIB_DIR"|"$SDL2_LIB_DIR"/*)
+    echo "Refusing unsafe output directory: $OUTPUT_DIR" >&2; exit 4;;
+esac
+
+"$CLANG" --target="aarch64-linux-android${API_LEVEL}" -O2 -fPIC -shared \
+  -I"$JNI_INCLUDE" \
+  -L"$SDL2_LIB_DIR" \
+  -Wl,-soname,libpyspace_kivy_main.so \
+  -Wl,-rpath,'$ORIGIN' -Wl,-rpath-link,"$SDL2_LIB_DIR" \
+  -Wl,--no-undefined -Wl,--build-id=sha1 -Wl,-z,max-page-size=16384 \
+  -o "$OUTPUT_DIR/libpyspace_kivy_main.so" \
+  "$ROOT/native/kivy_sdl_main.c" -lSDL2
+
+ENTRY_LIB="$OUTPUT_DIR/libpyspace_kivy_main.so"
+"$READELF" -h "$ENTRY_LIB" | grep -q 'Machine:.*AArch64'
+"$READELF" -d "$ENTRY_LIB" | grep -Fq 'Library runpath: [$ORIGIN]'
+"$READELF" -d "$ENTRY_LIB" | grep -Fq 'Shared library: [libSDL2.so]'
+"$NM" -D --defined-only "$ENTRY_LIB" | grep -Eq ' [T] SDL_main$'
+"$NM" -D --defined-only "$ENTRY_LIB" | grep -Eq ' [T] JNI_OnLoad$'
+"$NM" -D --defined-only "$ENTRY_LIB" | grep -Eq ' [T] JNI_OnUnload$'
+
+"$READELF" -lW "$ENTRY_LIB" | awk '
+  function hexnum(value,    i, digit, result) {
+    sub(/^0x/, "", value); result = 0
+    for (i = 1; i <= length(value); i++) {
+      digit = index("0123456789abcdef", tolower(substr(value, i, 1))) - 1
+      if (digit < 0) return -1
+      result = result * 16 + digit
+    }
+    return result
+  }
+  function is_power_of_two(value) {
+    if (value < 1) return 0
+    while (value > 1) { if (value % 2 != 0) return 0; value = int(value / 2) }
+    return 1
+  }
+  $1 == "LOAD" {
+    count++; alignment = hexnum($NF)
+    if (alignment < 16384 || !is_power_of_two(alignment)) bad = 1
+  }
+  END { if (count == 0 || bad) exit 1 }
+'
+chmod 644 "$ENTRY_LIB"
+sha256sum "$ENTRY_LIB" > "$OUTPUT_DIR/SHA256SUMS"
+if [[ "${INSTALL_TO_SDL2_LIBS:-1}" == "1" ]]; then
+  install -m 644 "$ENTRY_LIB" "$SDL2_LIB_DIR/libpyspace_kivy_main.so"
+  sha256sum "$SDL2_LIB_DIR/libpyspace_kivy_main.so" > "$SDL2_LIB_DIR/libpyspace_kivy_main.SHA256"
+fi
+echo "Built and verified $ENTRY_LIB"
