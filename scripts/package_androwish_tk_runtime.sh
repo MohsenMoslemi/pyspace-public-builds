@@ -4,7 +4,6 @@ set -euo pipefail
 APK_PATH="${1:?usage: package_androwish_tk_runtime.sh <apk> <output-dir> <ndk-dir>}"
 OUTPUT_DIR="${2:?missing output directory}"
 NDK_DIR="${3:?missing Android NDK directory}"
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HOST_TAG="linux-x86_64"
 READELF="$NDK_DIR/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-readelf"
 NM="$NDK_DIR/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-nm"
@@ -22,7 +21,20 @@ trap 'rm -rf "$WORK"' EXIT
 RUNTIME_DIR="$OUTPUT_DIR/tk-runtime"
 mkdir -p "$RUNTIME_DIR/lib" "$RUNTIME_DIR/share" "$RUNTIME_DIR/licenses"
 
-unzip -q "$APK_PATH" 'lib/arm64-v8a/*.so' 'assets/tcl9.1/*' 'assets/sdl2tk9.1/*' -d "$WORK"
+python3 - "$APK_PATH" "$WORK" <<'PY'
+import pathlib
+import sys
+import zipfile
+
+apk = pathlib.Path(sys.argv[1])
+destination = pathlib.Path(sys.argv[2])
+prefixes = ("lib/arm64-v8a/", "assets/tcl9.1/", "assets/sdl2tk9.1/")
+with zipfile.ZipFile(apk) as archive:
+    for name in archive.namelist():
+        if name.endswith("/") or not name.startswith(prefixes):
+            continue
+        archive.extract(name, destination)
+PY
 LIB_SOURCE="$WORK/lib/arm64-v8a"
 test -d "$LIB_SOURCE" || { echo "APK has no lib/arm64-v8a directory" >&2; exit 3; }
 
@@ -82,9 +94,9 @@ printf '%s\n' \
   'AndroWish Tcl/Tk 9.1.0 source project: https://github.com/johnbuckman/androwish-tcl91' \
   'Binary source: AndroWish-tcl91-1.0b2-arm64.apk' \
   'License terms are those of Tcl/Tk; see the upstream project and Tcl/Tk source distributions.' \
-  > "$OUTPUT_DIR/licenses/ANDROWISH-SOURCE-NOTICE.txt"
+  > "$RUNTIME_DIR/licenses/ANDROWISH-SOURCE-NOTICE.txt"
 printf '%s  %s\n' "$(sha256sum "$APK_PATH" | awk '{print $1}')" \
-  'AndroWish-tcl91-1.0b2-arm64.apk' > "$OUTPUT_DIR/licenses/ANDROWISH-APK-SHA256.txt"
+  'AndroWish-tcl91-1.0b2-arm64.apk' > "$RUNTIME_DIR/licenses/ANDROWISH-APK-SHA256.txt"
 
 python3 - "$RUNTIME_DIR" "$APK_PATH" "$ELF_COUNT" <<'PY'
 import hashlib
