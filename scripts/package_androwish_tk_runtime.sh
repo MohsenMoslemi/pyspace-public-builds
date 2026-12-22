@@ -62,17 +62,47 @@ find "$WORK/assets/sdl2tk9.1" -type f \( -iname '*.ttf' -o -iname '*.otf' \) -pr
   exit 3
 }
 
-cp -a "$LIB_SOURCE/." "$RUNTIME_DIR/lib/"
+# APK ABI folders are not always perfectly clean: some optional plug-ins may
+# have been copied into arm64-v8a despite being built for another architecture.
+# Keep only verified AArch64 ELF files. The core Tcl/Tk/SDL2 libraries remain
+# mandatory and are checked again after filtering.
+SKIPPED_LIBRARIES="$WORK/non-aarch64-libraries.txt"
+: > "$SKIPPED_LIBRARIES"
+while IFS= read -r -d '' library; do
+  header="$("$READELF" -h "$library")"
+  machine="$(printf '%s\n' "$header" | sed -n 's/^[[:space:]]*Machine:[[:space:]]*//p' | head -n 1)"
+  if [[ "$machine" == "AArch64" ]]; then
+    cp -a "$library" "$RUNTIME_DIR/lib/"
+  else
+    printf '%s (%s)\n' "$(basename "$library")" "${machine:-unknown}" | tee -a "$SKIPPED_LIBRARIES"
+    case "$(basename "$library")" in
+      libtcl.so|libtk.so|libSDL2.so)
+        echo "Required core library is not AArch64: $library ($machine)" >&2
+        exit 4
+        ;;
+      *)
+        echo "Skipping optional non-AArch64 APK library: $library ($machine)" >&2
+        ;;
+    esac
+  fi
+done < <(find "$LIB_SOURCE" -maxdepth 1 -type f -name '*.so' -print0)
+
+for required in libtcl.so libtk.so libSDL2.so; do
+  test -s "$RUNTIME_DIR/lib/$required" || {
+    echo "Required AArch64 runtime library missing after ABI filtering: $required" >&2
+    exit 4
+  }
+done
+
 cp -a "$WORK/assets/tcl9.1" "$RUNTIME_DIR/share/"
 cp -a "$WORK/assets/sdl2tk9.1" "$RUNTIME_DIR/share/"
 
-# The libraries are relocated from an APK into PySpace's app-private runtime
-# directory. Give every bundled ELF a self-relative search path; Android system
-# libraries remain provided by bionic.
+# All native libraries are now verified AArch64. Give each one a self-relative
+# search path; Android system libraries remain provided by bionic.
 ELF_COUNT=0
 while IFS= read -r -d '' library; do
   "$READELF" -h "$library" | grep -q 'Machine:.*AArch64' || {
-    echo "Non-AArch64 ELF in AndroWish APK: $library" >&2
+    echo "Non-AArch64 ELF reached runtime staging: $library" >&2
     exit 4
   }
   patchelf --set-rpath '$ORIGIN' "$library"
@@ -114,7 +144,7 @@ printf '%s\n' \
 printf '%s  %s\n' "$(sha256sum "$APK_PATH" | awk '{print $1}')" \
   'AndroWish-tcl91-1.0b2-arm64.apk' > "$RUNTIME_DIR/licenses/ANDROWISH-APK-SHA256.txt"
 
-python3 - "$RUNTIME_DIR" "$APK_PATH" "$ELF_COUNT" <<'PY'
+python3 - "$RUNTIME_DIR" "$APK_PATH" "$ELF_COUNT" "$SKIPPED_LIBRARIES" <<'PY'
 import hashlib
 import json
 import pathlib
@@ -123,6 +153,7 @@ import sys
 root = pathlib.Path(sys.argv[1])
 apk = pathlib.Path(sys.argv[2])
 elf_count = int(sys.argv[3])
+skipped_file = pathlib.Path(sys.argv[4])
 
 def digest(path):
     h = hashlib.sha256()
@@ -144,6 +175,9 @@ manifest = {
     "nativeLibraries": [
         {"file": p.name, "sha256": digest(p)}
         for p in sorted((root / "lib").glob("*.so"))
+    ],
+    "excludedNonAarch64Libraries": [
+        line.strip() for line in skipped_file.read_text().splitlines() if line.strip()
     ],
     "scriptDirectories": ["share/tcl9.1", "share/sdl2tk9.1"],
     "status": "candidate-only; standalone AndroWish SDL lifecycle is not yet integrated with PySpace FrameView",
@@ -170,9 +204,11 @@ Important:
   and Android process/thread ownership have been validated.
 - The Python _tkinter extension is built separately for each CPython version.
 
-All native libraries are ELF64 AArch64 and have $ORIGIN RUNPATH.
+All native libraries included here are verified ELF64 AArch64 and have
+$ORIGIN RUNPATH. Optional APK libraries for other architectures are excluded
+and recorded in runtime-manifest.json.
 
 Install this directory beside the CPython prefix as: tk-runtime/
 EOF
 
-echo "Packaged $ELF_COUNT ARM64 native libraries and Tcl/Tk script assets into $RUNTIME_DIR"
+echo "Packaged $ELF_COUNT verified ARM64 native libraries and Tcl/Tk script assets into $RUNTIME_DIR"
