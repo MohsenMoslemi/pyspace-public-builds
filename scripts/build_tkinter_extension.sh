@@ -42,16 +42,16 @@ for required in \
   test -s "$required" || { echo "Missing build input: $required" >&2; exit 3; }
 done
 
-grep -Fq "#define PY_VERSION              \"$PYTHON_VERSION\"" "$CPYTHON_PATCHLEVEL" || {
+grep -Eq "^[[:space:]]*#[[:space:]]*define[[:space:]]+PY_VERSION[[:space:]]+\"$PYTHON_VERSION\"" "$CPYTHON_PATCHLEVEL" || {
   echo "CPython source tag does not match $PYTHON_VERSION" >&2
   grep 'define PY_VERSION' "$CPYTHON_PATCHLEVEL" >&2 || true
   exit 4
 }
-grep -Fq '#define TCL_PATCH_LEVEL "9.1.0"' "$TCL_SOURCE/generic/tcl.h" || {
+grep -Eq '^[[:space:]]*#[[:space:]]*define[[:space:]]+TCL_PATCH_LEVEL[[:space:]]+"9[.]1[.]0"' "$TCL_SOURCE/generic/tcl.h" || {
   echo "Tcl headers are not the pinned 9.1.0 release" >&2
   exit 4
 }
-grep -Fq '#define TK_PATCH_LEVEL "9.1.0"' "$TK_SOURCE/generic/tk.h" || {
+grep -Eq '^[[:space:]]*#[[:space:]]*define[[:space:]]+TK_PATCH_LEVEL[[:space:]]+"9[.]1[.]0"' "$TK_SOURCE/generic/tk.h" || {
   echo "Tk headers are not the pinned 9.1.0 release" >&2
   exit 4
 }
