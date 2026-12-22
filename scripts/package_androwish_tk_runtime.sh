@@ -77,8 +77,13 @@ test "$ELF_COUNT" -ge 3
   exit 5
 }
 
-cp "$ROOT/LICENSE" "$OUTPUT_DIR/licenses/androwish-LICENSE"
-cp "$APK_PATH" "$OUTPUT_DIR/AndroWish-tcl91-1.0b2-arm64.apk.sha256-source"
+printf '%s\n' \
+  'AndroWish Tcl/Tk 9.1.0 source project: https://github.com/johnbuckman/androwish-tcl91' \
+  'Binary source: AndroWish-tcl91-1.0b2-arm64.apk' \
+  'License terms are those of Tcl/Tk; see the upstream project and Tcl/Tk source distributions.' \
+  > "$OUTPUT_DIR/licenses/ANDROWISH-SOURCE-NOTICE.txt"
+printf '%s  %s\n' "$(sha256sum "$APK_PATH" | awk '{print $1}')" \
+  'AndroWish-tcl91-1.0b2-arm64.apk' > "$OUTPUT_DIR/licenses/ANDROWISH-APK-SHA256.txt"
 
 python3 - "$OUTPUT_DIR" "$APK_PATH" "$ELF_COUNT" <<'PY'
 import hashlib
