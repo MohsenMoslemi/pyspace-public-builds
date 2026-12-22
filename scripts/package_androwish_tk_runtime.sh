@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+APK_PATH="${1:?usage: package_androwish_tk_runtime.sh <apk> <output-dir> <ndk-dir>}"
+OUTPUT_DIR="${2:?missing output directory}"
+NDK_DIR="${3:?missing Android NDK directory}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+HOST_TAG="linux-x86_64"
+READELF="$NDK_DIR/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-readelf"
+NM="$NDK_DIR/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-nm"
+
+for tool in unzip patchelf sha256sum python3; do
+  command -v "$tool" >/dev/null || { echo "Missing host tool: $tool" >&2; exit 2; }
+done
+for tool in "$READELF" "$NM"; do
+  test -x "$tool" || { echo "Missing NDK tool: $tool" >&2; exit 2; }
+done
+test -s "$APK_PATH" || { echo "AndroWish APK not found: $APK_PATH" >&2; exit 2; }
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$OUTPUT_DIR/lib" "$OUTPUT_DIR/share" "$OUTPUT_DIR/licenses"
+
+unzip -q "$APK_PATH" 'lib/arm64-v8a/*.so' 'assets/tcl9.1/*' 'assets/sdl2tk9.1/*' -d "$WORK"
+LIB_SOURCE="$WORK/lib/arm64-v8a"
+test -d "$LIB_SOURCE" || { echo "APK has no lib/arm64-v8a directory" >&2; exit 3; }
+
+for required in libtcl.so libtk.so libSDL2.so; do
+  test -s "$LIB_SOURCE/$required" || {
+    echo "Required AndroWish native library is missing: $required" >&2
+    find "$LIB_SOURCE" -maxdepth 1 -type f -printf '%f\n' | sort >&2
+    exit 3
+  }
+done
+
+test -s "$WORK/assets/tcl9.1/init.tcl" || {
+  echo "Tcl 9.1 init.tcl missing from APK assets" >&2
+  exit 3
+}
+find "$WORK/assets/sdl2tk9.1" -type f -name tk.tcl -print -quit | grep -q . || {
+  echo "Tk 9.1 tk.tcl missing from APK assets" >&2
+  exit 3
+}
+find "$WORK/assets/sdl2tk9.1" -type f \( -iname '*.ttf' -o -iname '*.otf' \) -print -quit | grep -q . || {
+  echo "AndroWish Tk font payload missing from APK assets" >&2
+  exit 3
+}
+
+cp -a "$LIB_SOURCE/." "$OUTPUT_DIR/lib/"
+cp -a "$WORK/assets/tcl9.1" "$OUTPUT_DIR/share/"
+cp -a "$WORK/assets/sdl2tk9.1" "$OUTPUT_DIR/share/"
+
+# The libraries are relocated from an APK into PySpace's app-private runtime
+# directory. Give every bundled ELF a self-relative search path; Android system
+# libraries remain provided by bionic.
+ELF_COUNT=0
+while IFS= read -r -d '' library; do
+  "$READELF" -h "$library" | grep -q 'Machine:.*AArch64' || {
+    echo "Non-AArch64 ELF in AndroWish APK: $library" >&2
+    exit 4
+  }
+  patchelf --set-rpath '$ORIGIN' "$library"
+  "$READELF" -d "$library" | grep -Fq 'Library runpath: [$ORIGIN]' || {
+    echo "Failed to set ORIGIN RUNPATH: $library" >&2
+    exit 4
+  }
+  ELF_COUNT=$((ELF_COUNT + 1))
+done < <(find "$OUTPUT_DIR/lib" -maxdepth 1 -type f -name '*.so' -print0)
+test "$ELF_COUNT" -ge 3
+
+"$NM" -D --defined-only "$OUTPUT_DIR/lib/libtcl.so" | grep -Eq '[[:space:]]Tcl_Init$' || {
+  echo "libtcl.so does not export Tcl_Init" >&2
+  exit 5
+}
+"$NM" -D --defined-only "$OUTPUT_DIR/lib/libtk.so" | grep -Eq '[[:space:]]Tk_Init$' || {
+  echo "libtk.so does not export Tk_Init" >&2
+  exit 5
+}
+
+cp "$ROOT/LICENSE" "$OUTPUT_DIR/licenses/androwish-LICENSE"
+cp "$APK_PATH" "$OUTPUT_DIR/AndroWish-tcl91-1.0b2-arm64.apk.sha256-source"
+
+python3 - "$OUTPUT_DIR" "$APK_PATH" "$ELF_COUNT" <<'PY'
+import hashlib
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+apk = pathlib.Path(sys.argv[2])
+elf_count = int(sys.argv[3])
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+files = sorted(p for p in root.rglob("*") if p.is_file())
+manifest = {
+    "schemaVersion": 1,
+    "component": "AndroWish Tcl/Tk 9.1.0 Android ARM64 runtime candidate",
+    "sourceRelease": "johnbuckman/androwish-tcl91 v1.0b2",
+    "sourceApkSha256": digest(apk),
+    "architecture": "arm64-v8a",
+    "minimumAndroidApi": 21,
+    "intendedPySpaceMinimumAndroidApi": 30,
+    "nativeLibraryCount": elf_count,
+    "nativeLibraries": [
+        {"file": p.name, "sha256": digest(p)}
+        for p in sorted((root / "lib").glob("*.so"))
+    ],
+    "scriptDirectories": ["share/tcl9.1", "share/sdl2tk9.1"],
+    "status": "candidate-only; standalone AndroWish SDL lifecycle is not yet integrated with PySpace FrameView",
+}
+(root / "runtime-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+with (root / "SHA256SUMS").open("w") as stream:
+    for path in files + [root / "runtime-manifest.json"]:
+        stream.write(f"{digest(path)}  {path.relative_to(root)}\n")
+PY
+
+cat > "$OUTPUT_DIR/README.txt" <<'EOF'
+PySpace Tkinter native dependency candidate
+===========================================
+
+This package contains the ARM64 Tcl/Tk 9.1.0, SDL2/AGG, font and script payload
+extracted from the signed AndroWish 1.0b2 release APK. It is a reproducible
+bootstrap candidate for compiling CPython's matching _tkinter extension.
+
+Important:
+- This is NOT yet a production PySpace GUI runtime.
+- AndroWish starts Tk through its own SDLActivity / SDL native lifecycle.
+- That lifecycle has not been embedded into PySpace's shared FrameView.
+- Do not load this candidate into the app until the SDL/FrameView integration
+  and Android process/thread ownership have been validated.
+- The Python _tkinter extension is built separately for each CPython version.
+
+All native libraries are ELF64 AArch64 and have $ORIGIN RUNPATH.
+EOF
+
+echo "Packaged $ELF_COUNT ARM64 native libraries and Tcl/Tk script assets into $OUTPUT_DIR"
