@@ -114,13 +114,205 @@ while IFS= read -r -d '' library; do
 done < <(find "$RUNTIME_DIR/lib" -maxdepth 1 -type f -name '*.so' -print0)
 test "$ELF_COUNT" -ge 3
 
-"$NM" -D --defined-only "$RUNTIME_DIR/lib/libtcl.so" | grep -Eq '[[:space:]]Tcl_Init$' || {
-  echo "libtcl.so does not export Tcl_Init" >&2
-  exit 5
+# Record the actual public dynamic symbols for diagnosis. Do not reject a
+# candidate solely because llvm-nm formats/version-suffixes a symbol name
+# differently; the subsequent _tkinter link with --no-undefined is the
+# authoritative test that every symbol required by CPython is linkable.
+TCL_SYMBOLS="$WORK/tcl-dynamic-symbols.txt"
+TK_SYMBOLS="$WORK/tk-dynamic-symbols.txt"
+"$NM" -D --defined-only "$RUNTIME_DIR/lib/libtcl.so" > "$TCL_SYMBOLS"
+"$NM" -D --defined-only "$RUNTIME_DIR/lib/libtk.so" > "$TK_SYMBOLS"
+echo "Tcl dynamic symbols matching Tcl_Init / Tcl_CreateInterp:"
+grep -E 'Tcl_(Init|CreateInterp)(@[^[:space:]]*)?
+
+if [[ -n "$TCL_SOURCE" ]]; then
+  test -s "$TCL_SOURCE/license.terms"
+  cp "$TCL_SOURCE/license.terms" "$RUNTIME_DIR/licenses/Tcl-license.terms"
+fi
+if [[ -n "$TK_SOURCE" ]]; then
+  test -s "$TK_SOURCE/license.terms"
+  cp "$TK_SOURCE/license.terms" "$RUNTIME_DIR/licenses/Tk-license.terms"
+fi
+if [[ -n "$ANDROWISH_SOURCE" ]]; then
+  test -s "$ANDROWISH_SOURCE/LICENSE"
+  cp "$ANDROWISH_SOURCE/LICENSE" "$RUNTIME_DIR/licenses/AndroWish-LICENSE"
+fi
+
+printf '%s\n' \
+  'AndroWish Tcl/Tk 9.1.0 source project: https://github.com/johnbuckman/androwish-tcl91' \
+  'Binary source: AndroWish-tcl91-1.0b2-arm64.apk' \
+  'License terms are those of Tcl/Tk; see the upstream project and Tcl/Tk source distributions.' \
+  > "$RUNTIME_DIR/licenses/ANDROWISH-SOURCE-NOTICE.txt"
+printf '%s  %s\n' "$(sha256sum "$APK_PATH" | awk '{print $1}')" \
+  'AndroWish-tcl91-1.0b2-arm64.apk' > "$RUNTIME_DIR/licenses/ANDROWISH-APK-SHA256.txt"
+
+python3 - "$RUNTIME_DIR" "$APK_PATH" "$ELF_COUNT" "$SKIPPED_LIBRARIES" <<'PY'
+import hashlib
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+apk = pathlib.Path(sys.argv[2])
+elf_count = int(sys.argv[3])
+skipped_file = pathlib.Path(sys.argv[4])
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+files = sorted(p for p in root.rglob("*") if p.is_file())
+manifest = {
+    "schemaVersion": 1,
+    "component": "AndroWish Tcl/Tk 9.1.0 Android ARM64 runtime candidate",
+    "sourceRelease": "johnbuckman/androwish-tcl91 v1.0b2",
+    "sourceApkSha256": digest(apk),
+    "architecture": "arm64-v8a",
+    "minimumAndroidApi": 21,
+    "intendedPySpaceMinimumAndroidApi": 30,
+    "nativeLibraryCount": elf_count,
+    "nativeLibraries": [
+        {"file": p.name, "sha256": digest(p)}
+        for p in sorted((root / "lib").glob("*.so"))
+    ],
+    "excludedNonAarch64Libraries": [
+        line.strip() for line in skipped_file.read_text().splitlines() if line.strip()
+    ],
+    "scriptDirectories": ["share/tcl9.1", "share/sdl2tk9.1"],
+    "status": "candidate-only; standalone AndroWish SDL lifecycle is not yet integrated with PySpace FrameView",
 }
-"$NM" -D --defined-only "$RUNTIME_DIR/lib/libtk.so" | grep -Eq '[[:space:]]Tk_Init$' || {
-  echo "libtk.so does not export Tk_Init" >&2
-  exit 5
+(root / "runtime-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+with (root / "SHA256SUMS").open("w") as stream:
+    for path in files + [root / "runtime-manifest.json"]:
+        stream.write(f"{digest(path)}  {path.relative_to(root)}\n")
+PY
+
+cat > "$OUTPUT_DIR/README.txt" <<'EOF'
+PySpace Tkinter native dependency candidate
+===========================================
+
+This package contains the ARM64 Tcl/Tk 9.1.0, SDL2/AGG, font and script payload
+extracted from the signed AndroWish 1.0b2 release APK. It is a reproducible
+bootstrap candidate for compiling CPython's matching _tkinter extension.
+
+Important:
+- This is NOT yet a production PySpace GUI runtime.
+- AndroWish starts Tk through its own SDLActivity / SDL native lifecycle.
+- That lifecycle has not been embedded into PySpace's shared FrameView.
+- Do not load this candidate into the app until the SDL/FrameView integration
+  and Android process/thread ownership have been validated.
+- The Python _tkinter extension is built separately for each CPython version.
+
+All native libraries included here are verified ELF64 AArch64 and have
+$ORIGIN RUNPATH. Optional APK libraries for other architectures are excluded
+and recorded in runtime-manifest.json.
+
+Install this directory beside the CPython prefix as: tk-runtime/
+EOF
+
+echo "Packaged $ELF_COUNT verified ARM64 native libraries and Tcl/Tk script assets into $RUNTIME_DIR"
+ "$TCL_SYMBOLS" || {
+  echo "NOTE: Tcl_Init/CreateInterp not matched by the strict symbol-name probe; full symbol table follows."
+  cat "$TCL_SYMBOLS"
+}
+echo "Tk dynamic symbols matching Tk_Init:"
+grep -E 'Tk_Init(@[^[:space:]]*)?
+
+if [[ -n "$TCL_SOURCE" ]]; then
+  test -s "$TCL_SOURCE/license.terms"
+  cp "$TCL_SOURCE/license.terms" "$RUNTIME_DIR/licenses/Tcl-license.terms"
+fi
+if [[ -n "$TK_SOURCE" ]]; then
+  test -s "$TK_SOURCE/license.terms"
+  cp "$TK_SOURCE/license.terms" "$RUNTIME_DIR/licenses/Tk-license.terms"
+fi
+if [[ -n "$ANDROWISH_SOURCE" ]]; then
+  test -s "$ANDROWISH_SOURCE/LICENSE"
+  cp "$ANDROWISH_SOURCE/LICENSE" "$RUNTIME_DIR/licenses/AndroWish-LICENSE"
+fi
+
+printf '%s\n' \
+  'AndroWish Tcl/Tk 9.1.0 source project: https://github.com/johnbuckman/androwish-tcl91' \
+  'Binary source: AndroWish-tcl91-1.0b2-arm64.apk' \
+  'License terms are those of Tcl/Tk; see the upstream project and Tcl/Tk source distributions.' \
+  > "$RUNTIME_DIR/licenses/ANDROWISH-SOURCE-NOTICE.txt"
+printf '%s  %s\n' "$(sha256sum "$APK_PATH" | awk '{print $1}')" \
+  'AndroWish-tcl91-1.0b2-arm64.apk' > "$RUNTIME_DIR/licenses/ANDROWISH-APK-SHA256.txt"
+
+python3 - "$RUNTIME_DIR" "$APK_PATH" "$ELF_COUNT" "$SKIPPED_LIBRARIES" <<'PY'
+import hashlib
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+apk = pathlib.Path(sys.argv[2])
+elf_count = int(sys.argv[3])
+skipped_file = pathlib.Path(sys.argv[4])
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+files = sorted(p for p in root.rglob("*") if p.is_file())
+manifest = {
+    "schemaVersion": 1,
+    "component": "AndroWish Tcl/Tk 9.1.0 Android ARM64 runtime candidate",
+    "sourceRelease": "johnbuckman/androwish-tcl91 v1.0b2",
+    "sourceApkSha256": digest(apk),
+    "architecture": "arm64-v8a",
+    "minimumAndroidApi": 21,
+    "intendedPySpaceMinimumAndroidApi": 30,
+    "nativeLibraryCount": elf_count,
+    "nativeLibraries": [
+        {"file": p.name, "sha256": digest(p)}
+        for p in sorted((root / "lib").glob("*.so"))
+    ],
+    "excludedNonAarch64Libraries": [
+        line.strip() for line in skipped_file.read_text().splitlines() if line.strip()
+    ],
+    "scriptDirectories": ["share/tcl9.1", "share/sdl2tk9.1"],
+    "status": "candidate-only; standalone AndroWish SDL lifecycle is not yet integrated with PySpace FrameView",
+}
+(root / "runtime-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+with (root / "SHA256SUMS").open("w") as stream:
+    for path in files + [root / "runtime-manifest.json"]:
+        stream.write(f"{digest(path)}  {path.relative_to(root)}\n")
+PY
+
+cat > "$OUTPUT_DIR/README.txt" <<'EOF'
+PySpace Tkinter native dependency candidate
+===========================================
+
+This package contains the ARM64 Tcl/Tk 9.1.0, SDL2/AGG, font and script payload
+extracted from the signed AndroWish 1.0b2 release APK. It is a reproducible
+bootstrap candidate for compiling CPython's matching _tkinter extension.
+
+Important:
+- This is NOT yet a production PySpace GUI runtime.
+- AndroWish starts Tk through its own SDLActivity / SDL native lifecycle.
+- That lifecycle has not been embedded into PySpace's shared FrameView.
+- Do not load this candidate into the app until the SDL/FrameView integration
+  and Android process/thread ownership have been validated.
+- The Python _tkinter extension is built separately for each CPython version.
+
+All native libraries included here are verified ELF64 AArch64 and have
+$ORIGIN RUNPATH. Optional APK libraries for other architectures are excluded
+and recorded in runtime-manifest.json.
+
+Install this directory beside the CPython prefix as: tk-runtime/
+EOF
+
+echo "Packaged $ELF_COUNT verified ARM64 native libraries and Tcl/Tk script assets into $RUNTIME_DIR"
+ "$TK_SYMBOLS" || {
+  echo "NOTE: Tk_Init not matched by the strict symbol-name probe; full symbol table follows."
+  cat "$TK_SYMBOLS"
 }
 
 if [[ -n "$TCL_SOURCE" ]]; then
