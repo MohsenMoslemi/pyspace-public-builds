@@ -19,7 +19,8 @@ test -s "$APK_PATH" || { echo "AndroWish APK not found: $APK_PATH" >&2; exit 2; 
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-mkdir -p "$OUTPUT_DIR/lib" "$OUTPUT_DIR/share" "$OUTPUT_DIR/licenses"
+RUNTIME_DIR="$OUTPUT_DIR/tk-runtime"
+mkdir -p "$RUNTIME_DIR/lib" "$RUNTIME_DIR/share" "$RUNTIME_DIR/licenses"
 
 unzip -q "$APK_PATH" 'lib/arm64-v8a/*.so' 'assets/tcl9.1/*' 'assets/sdl2tk9.1/*' -d "$WORK"
 LIB_SOURCE="$WORK/lib/arm64-v8a"
@@ -46,9 +47,9 @@ find "$WORK/assets/sdl2tk9.1" -type f \( -iname '*.ttf' -o -iname '*.otf' \) -pr
   exit 3
 }
 
-cp -a "$LIB_SOURCE/." "$OUTPUT_DIR/lib/"
-cp -a "$WORK/assets/tcl9.1" "$OUTPUT_DIR/share/"
-cp -a "$WORK/assets/sdl2tk9.1" "$OUTPUT_DIR/share/"
+cp -a "$LIB_SOURCE/." "$RUNTIME_DIR/lib/"
+cp -a "$WORK/assets/tcl9.1" "$RUNTIME_DIR/share/"
+cp -a "$WORK/assets/sdl2tk9.1" "$RUNTIME_DIR/share/"
 
 # The libraries are relocated from an APK into PySpace's app-private runtime
 # directory. Give every bundled ELF a self-relative search path; Android system
@@ -65,14 +66,14 @@ while IFS= read -r -d '' library; do
     exit 4
   }
   ELF_COUNT=$((ELF_COUNT + 1))
-done < <(find "$OUTPUT_DIR/lib" -maxdepth 1 -type f -name '*.so' -print0)
+done < <(find "$RUNTIME_DIR/lib" -maxdepth 1 -type f -name '*.so' -print0)
 test "$ELF_COUNT" -ge 3
 
-"$NM" -D --defined-only "$OUTPUT_DIR/lib/libtcl.so" | grep -Eq '[[:space:]]Tcl_Init$' || {
+"$NM" -D --defined-only "$RUNTIME_DIR/lib/libtcl.so" | grep -Eq '[[:space:]]Tcl_Init$' || {
   echo "libtcl.so does not export Tcl_Init" >&2
   exit 5
 }
-"$NM" -D --defined-only "$OUTPUT_DIR/lib/libtk.so" | grep -Eq '[[:space:]]Tk_Init$' || {
+"$NM" -D --defined-only "$RUNTIME_DIR/lib/libtk.so" | grep -Eq '[[:space:]]Tk_Init$' || {
   echo "libtk.so does not export Tk_Init" >&2
   exit 5
 }
@@ -85,7 +86,7 @@ printf '%s\n' \
 printf '%s  %s\n' "$(sha256sum "$APK_PATH" | awk '{print $1}')" \
   'AndroWish-tcl91-1.0b2-arm64.apk' > "$OUTPUT_DIR/licenses/ANDROWISH-APK-SHA256.txt"
 
-python3 - "$OUTPUT_DIR" "$APK_PATH" "$ELF_COUNT" <<'PY'
+python3 - "$RUNTIME_DIR" "$APK_PATH" "$ELF_COUNT" <<'PY'
 import hashlib
 import json
 import pathlib
@@ -142,6 +143,8 @@ Important:
 - The Python _tkinter extension is built separately for each CPython version.
 
 All native libraries are ELF64 AArch64 and have $ORIGIN RUNPATH.
+
+Install this directory beside the CPython prefix as: tk-runtime/
 EOF
 
-echo "Packaged $ELF_COUNT ARM64 native libraries and Tcl/Tk script assets into $OUTPUT_DIR"
+echo "Packaged $ELF_COUNT ARM64 native libraries and Tcl/Tk script assets into $RUNTIME_DIR"
