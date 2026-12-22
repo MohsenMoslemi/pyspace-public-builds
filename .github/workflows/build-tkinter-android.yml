@@ -1,0 +1,169 @@
+name: Build PySpace Tkinter Android ARM64 candidates
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prepare-tk-runtime:
+    name: Package Tcl/Tk 9.1.0 Android ARM64 runtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout build scripts
+        uses: actions/checkout@v4
+
+      - name: Checkout pinned AndroWish build metadata
+        uses: actions/checkout@v4
+        with:
+          repository: johnbuckman/androwish-tcl91
+          ref: 636959ed719c8aee6495b69c47fc4bded6f9ac5c
+          path: sources/androwish-tcl91
+
+      - name: Checkout Tcl 9.1.0 source and license
+        uses: actions/checkout@v4
+        with:
+          repository: tcltk/tcl
+          ref: 8cd214142108c3620d23a5bda1d928ddb0e4e7b8
+          path: sources/tcl
+
+      - name: Checkout Tk 9.1.0 source and license
+        uses: actions/checkout@v4
+        with:
+          repository: tcltk/tk
+          ref: 3f45110c0a568b70f2ebd5412f215e87d199bc7d
+          path: sources/tk
+
+      - name: Install Android NDK and package tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ndk;27.3.13750724
+
+      - name: Install host packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y patchelf unzip
+
+      - name: Download and verify AndroWish Tcl/Tk 9.1.0 reference APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$RUNNER_TEMP/AndroWish-tcl91-1.0b2-arm64.apk"
+          URL="https://github.com/johnbuckman/androwish-tcl91/releases/download/v1.0b2/AndroWish-tcl91-1.0b2-arm64.apk"
+          curl --fail --location --retry 3 --retry-delay 2 "$URL" -o "$APK"
+          echo "e0e91ad91186f415223f7998b23187a9ed006115da3ba7cf419b1b835f8ad80f  $APK" | sha256sum --check
+          echo "ANDROWISH_APK=$APK" >> "$GITHUB_ENV"
+
+      - name: Extract and audit the shared Tcl/Tk runtime payload
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.3.13750724
+          TCL_SOURCE: ${{ github.workspace }}/sources/tcl
+          TK_SOURCE: ${{ github.workspace }}/sources/tk
+          ANDROWISH_SOURCE: ${{ github.workspace }}/sources/androwish-tcl91
+        run: |
+          set -euo pipefail
+          bash scripts/package_androwish_tk_runtime.sh "$ANDROWISH_APK" "$GITHUB_WORKSPACE/dist" "$ANDROID_NDK_HOME"
+
+      - name: Upload shared Tcl/Tk runtime candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: pyspace-tk-runtime-tcltk-9.1.0-android30-arm64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  build-tkinter:
+    name: CPython ${{ matrix.python_version }} / Android ARM64 API 30
+    needs: prepare-tk-runtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python_version: "3.13.18"
+            runtime_sha256: "63a584df004ff98bb17a17bd3a048591bc376e9212ef8d6d4a36233c679eff0d"
+          - python_version: "3.14.11"
+            runtime_sha256: "f6c08e4ee4eace8bb0246a6f80741b1c6706bbff83fe937ba07bedc118d9a0f5"
+          - python_version: "3.15.3"
+            runtime_sha256: "123b26a004f0c9b53e4c92e75f2292b47566c4d311af28f994e5974c141e8b2f"
+
+    steps:
+      - name: Checkout build scripts
+        uses: actions/checkout@v4
+
+      - name: Download shared Tcl/Tk runtime candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: pyspace-tk-runtime-tcltk-9.1.0-android30-arm64
+          path: ${{ github.workspace }}
+
+      - name: Checkout exact CPython source
+        uses: actions/checkout@v4
+        with:
+          repository: python/cpython
+          ref: v${{ matrix.python_version }}
+          path: sources/cpython
+          fetch-depth: 1
+
+      - name: Checkout pinned Tcl 9.1.0 headers
+        uses: actions/checkout@v4
+        with:
+          repository: tcltk/tcl
+          ref: 8cd214142108c3620d23a5bda1d928ddb0e4e7b8
+          path: sources/tcl
+          fetch-depth: 1
+
+      - name: Checkout pinned Tk 9.1.0 headers
+        uses: actions/checkout@v4
+        with:
+          repository: tcltk/tk
+          ref: 3f45110c0a568b70f2ebd5412f215e87d199bc7d
+          path: sources/tk
+          fetch-depth: 1
+
+      - name: Install Android NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ndk;27.3.13750724
+
+      - name: Download and verify matching PySpace CPython prefix
+        shell: bash
+        env:
+          PYTHON_VERSION: ${{ matrix.python_version }}
+          RUNTIME_SHA256: ${{ matrix.runtime_sha256 }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="$RUNNER_TEMP/cpython-$PYTHON_VERSION-android-arm64.tar.gz"
+          URL="https://github.com/MohsenMoslemi/PySpace-Python-Runtimes/releases/download/python-$PYTHON_VERSION/cpython-$PYTHON_VERSION-android-arm64.tar.gz"
+          curl --fail --location --retry 3 --retry-delay 2 "$URL" -o "$ARCHIVE"
+          echo "$RUNTIME_SHA256  $ARCHIVE" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/cpython-prefix"
+          tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP/cpython-prefix"
+          test -s "$RUNNER_TEMP/cpython-prefix/prefix/include/python${PYTHON_VERSION%.*}/Python.h"
+          test -s "$RUNNER_TEMP/cpython-prefix/prefix/lib/libpython${PYTHON_VERSION%.*}.so"
+
+      - name: Cross-compile and audit CPython _tkinter
+        shell: bash
+        env:
+          PYTHON_VERSION: ${{ matrix.python_version }}
+          PYTHON_PREFIX: ${{ runner.temp }}/cpython-prefix/prefix
+          CPYTHON_SOURCE: ${{ github.workspace }}/sources/cpython
+          TCL_SOURCE: ${{ github.workspace }}/sources/tcl
+          TK_SOURCE: ${{ github.workspace }}/sources/tk
+          TK_RUNTIME_DIR: ${{ github.workspace }}/tk-runtime
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.3.13750724
+          OUTPUT_DIR: ${{ github.workspace }}/dist
+        run: |
+          set -euo pipefail
+          bash scripts/build_tkinter_extension.sh
+
+      - name: Upload version-matched _tkinter candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: pyspace-tkinter-cp${{ matrix.python_version }}-android30-arm64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
