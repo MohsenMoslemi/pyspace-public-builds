@@ -58,12 +58,12 @@ jobs:
 
       - name: Extract and audit the shared Tcl/Tk runtime payload
         env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.3.13750724
           TCL_SOURCE: ${{ github.workspace }}/sources/tcl
           TK_SOURCE: ${{ github.workspace }}/sources/tk
           ANDROWISH_SOURCE: ${{ github.workspace }}/sources/androwish-tcl91
         run: |
           set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.3.13750724"
           bash scripts/package_androwish_tk_runtime.sh "$ANDROWISH_APK" "$GITHUB_WORKSPACE/dist" "$ANDROID_NDK_HOME"
 
       - name: Upload shared Tcl/Tk runtime candidate
@@ -154,10 +154,10 @@ jobs:
           TCL_SOURCE: ${{ github.workspace }}/sources/tcl
           TK_SOURCE: ${{ github.workspace }}/sources/tk
           TK_RUNTIME_DIR: ${{ github.workspace }}/tk-runtime
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.3.13750724
           OUTPUT_DIR: ${{ github.workspace }}/dist
         run: |
           set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.3.13750724"
           bash scripts/build_tkinter_extension.sh
 
       - name: Upload version-matched _tkinter candidate
