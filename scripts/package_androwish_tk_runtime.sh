@@ -19,6 +19,9 @@ test -s "$APK_PATH" || { echo "AndroWish APK not found: $APK_PATH" >&2; exit 2; 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 RUNTIME_DIR="$OUTPUT_DIR/tk-runtime"
+TCL_SOURCE="${TCL_SOURCE:-}"
+TK_SOURCE="${TK_SOURCE:-}"
+ANDROWISH_SOURCE="${ANDROWISH_SOURCE:-}"
 mkdir -p "$RUNTIME_DIR/lib" "$RUNTIME_DIR/share" "$RUNTIME_DIR/licenses"
 
 python3 - "$APK_PATH" "$WORK" <<'PY'
@@ -89,6 +92,19 @@ test "$ELF_COUNT" -ge 3
   echo "libtk.so does not export Tk_Init" >&2
   exit 5
 }
+
+if [[ -n "$TCL_SOURCE" ]]; then
+  test -s "$TCL_SOURCE/license.terms"
+  cp "$TCL_SOURCE/license.terms" "$RUNTIME_DIR/licenses/Tcl-license.terms"
+fi
+if [[ -n "$TK_SOURCE" ]]; then
+  test -s "$TK_SOURCE/license.terms"
+  cp "$TK_SOURCE/license.terms" "$RUNTIME_DIR/licenses/Tk-license.terms"
+fi
+if [[ -n "$ANDROWISH_SOURCE" ]]; then
+  test -s "$ANDROWISH_SOURCE/LICENSE"
+  cp "$ANDROWISH_SOURCE/LICENSE" "$RUNTIME_DIR/licenses/AndroWish-LICENSE"
+fi
 
 printf '%s\n' \
   'AndroWish Tcl/Tk 9.1.0 source project: https://github.com/johnbuckman/androwish-tcl91' \
