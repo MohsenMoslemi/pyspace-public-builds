@@ -1,0 +1,147 @@
+name: Build pygame-ce Android ARM64 wheels
+# Isolated package workflow, like the Kivy wheel workflow above: builds
+# artifacts only, publishes nothing. Wheels are promoted to the public
+# wheelhouse (pyspace-wheelhouse, gh-pages) after a green run.
+
+on:
+  workflow_dispatch:
+    inputs:
+      python_versions:
+        description: 'JSON array of CPython versions: ["3.13","3.14","3.15"] (future 3.x >= 3.13 accepted; drop versions pygame-ce does not support yet)'
+        required: true
+        default: '["3.13","3.14","3.15"]'
+        type: string
+      pygame_version:
+        description: 'pygame-ce version (blank = latest stable on PyPI)'
+        required: false
+        default: ''
+        type: string
+      kivy_wheel_url:
+        description: 'URL of the published Kivy Android wheel (exact SDL2 libraries are reused)'
+        required: true
+        default: 'https://mohsenmoslemi.github.io/pyspace-wheelhouse/wheels/Kivy-2.3.2-cp313-cp313-android_30_arm64_v8a.whl'
+        type: string
+  pull_request:
+    paths:
+      - '.github/workflows/build-pygame-android.yml'
+      - 'packaging/android-arm64/build_pygame_android.sh'
+      - 'packaging/android-arm64/fetch_sdist.py'
+
+permissions:
+  contents: read
+
+jobs:
+  validate-input:
+    runs-on: ubuntu-24.04
+    outputs:
+      versions: ${{ steps.validate.outputs.versions }}
+    steps:
+      - id: validate
+        name: Validate selected CPython versions
+        env:
+          RAW_VERSIONS: ${{ github.event.inputs.python_versions || '["3.13","3.14","3.15"]' }}
+        run: |
+          python - <<'PY'
+          import json, os, re
+          versions = json.loads(os.environ["RAW_VERSIONS"])
+          if not isinstance(versions, list) or not versions:
+              raise SystemExit("python_versions must be a non-empty JSON array")
+          for v in versions:
+              m = re.fullmatch(r"3\.(\d+)", v) if isinstance(v, str) else None
+              if not m or int(m.group(1)) < 13:
+                  raise SystemExit(f"Unsupported CPython version: {v!r} (need 3.x with x >= 13)")
+          if len(set(versions)) != len(versions):
+              raise SystemExit("Duplicate Python versions are not allowed")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write("versions=" + json.dumps(versions) + "\n")
+          PY
+
+  build:
+    name: pygame-ce / CPython ${{ matrix.python_version }} / android_30_arm64_v8a
+    needs: validate-input
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        python_version: ${{ fromJSON(needs.validate-input.outputs.versions) }}
+    env:
+      ANDROID_API_LEVEL: "30"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y patchelf ninja-build
+
+      - name: Install Android NDK and CMake
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-35 ndk;27.3.13750724 cmake;3.22.1
+
+      - name: Export pinned NDK path
+        run: |
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.3.13750724" >> "$GITHUB_ENV"
+          test -f "$ANDROID_HOME/ndk/27.3.13750724/build/cmake/android.toolchain.cmake"
+
+      - name: Provide /system/bin/sh required by Android CPython build hooks
+        run: |
+          sudo mkdir -p /system/bin
+          sudo ln -sf /bin/sh /system/bin/sh
+          test -x /system/bin/sh
+
+      - name: Install pinned wheel builder
+        run: python -m pip install --disable-pip-version-check 'cibuildwheel==4.2.1' wheel packaging
+
+      - name: Build pygame-ce Android wheel
+        env:
+          WHEELHOUSE_DIR: ${{ runner.temp }}/wheelhouse
+          KIVY_WHEEL_URL: ${{ inputs.kivy_wheel_url || 'https://mohsenmoslemi.github.io/pyspace-wheelhouse/wheels/Kivy-2.3.2-cp313-cp313-android_30_arm64_v8a.whl' }}
+        run: bash packaging/android-arm64/build_pygame_android.sh '${{ matrix.python_version }}' '${{ inputs.pygame_version }}'
+
+      - name: Validate pygame-ce wheel contents and Android ABI
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib, pathlib, struct, zipfile
+          wheels = list(pathlib.Path('${{ runner.temp }}/wheelhouse').glob('pygame_ce-*.whl')) + \
+                   list(pathlib.Path('${{ runner.temp }}/wheelhouse').glob('pygame-*.whl'))
+          if len(wheels) != 1:
+              raise SystemExit(f'Expected exactly one pygame-ce wheel, found {len(wheels)}')
+          wheel = wheels[0]
+          with zipfile.ZipFile(wheel) as zf:
+              names = zf.namelist()
+              if '.libs/libSDL2.so' not in names:
+                  raise SystemExit('pygame-ce wheel is missing .libs/libSDL2.so')
+              digest = hashlib.sha256(zf.read('.libs/libSDL2.so')).hexdigest()
+              if digest != '353b916acf2faef30ab60b7277a70d4eeca75db60c3e81a2958d970':
+                  raise SystemExit(f'.libs/libSDL2.so SHA-256 mismatch: {digest}')
+              native = [n for n in names if n.endswith('.so') and not n.startswith('.libs/')]
+              if not native:
+                  raise SystemExit('pygame-ce wheel is missing native extensions')
+              for name in native:
+                  header = zf.read(name)[:20]
+                  if len(header) < 20 or header[:4] != b'\x7fELF' or header[5] != 1:
+                      raise SystemExit(f'Invalid ELF header: {name}')
+                  if struct.unpack_from('<H', header, 18)[0] != 183:
+                      raise SystemExit(f'pygame extension is not AArch64: {name}')
+          print(f'Validated {wheel.name}: AArch64 extensions + verified SDL2 in .libs/')
+          PY
+
+      - name: Upload pygame-ce wheel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pygame-ce-cp${{ matrix.python_version }}-android-30-arm64-wheel
+          path: ${{ runner.temp }}/wheelhouse/*.whl
+          if-no-files-found: error
+          retention-days: 14
