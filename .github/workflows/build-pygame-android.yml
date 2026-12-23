@@ -124,7 +124,7 @@ jobs:
               if '.libs/libSDL2.so' not in names:
                   raise SystemExit('pygame-ce wheel is missing .libs/libSDL2.so')
               digest = hashlib.sha256(zf.read('.libs/libSDL2.so')).hexdigest()
-              if digest != '353b916acf2faef30ab60b7277a70d4eeca75db60c3e81a2958d970':
+              if digest != '353b916acf2faef30ab60b7277a70d4eeca55c335a6c75db60c3e81a2958d970':
                   raise SystemExit(f'.libs/libSDL2.so SHA-256 mismatch: {digest}')
               native = [n for n in names if n.endswith('.so') and not n.startswith('.libs/')]
               if not native:
