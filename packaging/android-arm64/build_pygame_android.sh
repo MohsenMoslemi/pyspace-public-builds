@@ -85,7 +85,9 @@ fetch_headers() {
   mkdir -p "$WORK/headers-src"
   tar -xzf "$WORK/headers.tar.gz" -C "$WORK/headers-src"
   mkdir -p "$SYSROOT/include/SDL2"
-  find "$WORK/headers-src" -name 'SDL*.h' -exec cp -a {} "$SYSROOT/include/SDL2/" \;
+  # All headers, not just SDL*.h: SDL_platform.h includes
+  # <SDL2/begin_code.h> and <SDL2/close_code.h>, which do not match SDL*.
+  find "$WORK/headers-src" -name '*.h' -exec cp -a {} "$SYSROOT/include/SDL2/" \;
 }
 fetch_headers "https://github.com/libsdl-org/SDL/releases/download/release-${SDL2_VERSION}/SDL2-${SDL2_VERSION}.tar.gz"
 fetch_headers "https://github.com/libsdl-org/SDL_image/releases/download/release-${SDL2_IMAGE_VERSION}/SDL2_image-${SDL2_IMAGE_VERSION}.tar.gz"
