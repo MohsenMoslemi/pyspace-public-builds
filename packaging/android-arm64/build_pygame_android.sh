@@ -162,7 +162,20 @@ export CIBW_REPAIR_WHEEL_COMMAND=''
 export CIBW_XBUILD_TOOLS_ANDROID='ninja'
 export CIBW_CONFIG_SETTINGS_ANDROID='setup-args=-Dfreetype=disabled setup-args=-Dmidi=disabled'
 export CIBW_ENVIRONMENT_ANDROID="PKG_CONFIG_PATH=$SYSROOT/lib/pkgconfig SDL2_DIR=$SYSROOT"
-"$PY" -m cibuildwheel "$SOURCE_DIR" --platform android --archs arm64_v8a --output-dir "$OUT"
+# cibuildwheel downloads the target CPython from Maven Central, which
+# intermittently rate-limits CI runners (HTTP 429); a failure there
+# happens seconds in, before any real compile work, so retry the whole
+# invocation a few times instead of failing the run on a transient.
+attempt=1
+until "$PY" -m cibuildwheel "$SOURCE_DIR" --platform android --archs arm64_v8a --output-dir "$OUT"; do
+  if (( attempt >= 3 )); then
+    echo "cibuildwheel failed after $attempt attempts" >&2
+    exit 1
+  fi
+  echo "cibuildwheel attempt $attempt failed; retrying in 30s..."
+  attempt=$((attempt + 1))
+  sleep 30
+done
 
 echo "==> Wheel surgery: exact SDL .libs layout + RUNPATH"
 "$PY" - "$OUT" "$SYSROOT/lib" "$EXPECTED_SDL2_SHA256" <<'PY'
