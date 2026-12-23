@@ -25,6 +25,7 @@ on:
     paths:
       - '.github/workflows/build-pygame-android.yml'
       - 'packaging/android-arm64/build_pygame_android.sh'
+      - 'packaging/android-arm64/patch_pygame_android.py'
       - 'packaging/android-arm64/fetch_sdist.py'
 
 permissions:

@@ -109,6 +109,8 @@ Cflags: -I\${includedir} -I\${includedir}/SDL2
 EOF
 }
 write_pc sdl2 SDL2
+# Meson looks up dependency('SDL2') by that exact pkg-config name.
+cp -a "$SYSROOT/lib/pkgconfig/sdl2.pc" "$SYSROOT/lib/pkgconfig/SDL2.pc"
 write_pc SDL2_image SDL2_image
 write_pc SDL2_ttf SDL2_ttf
 write_pc SDL2_mixer SDL2_mixer
@@ -138,6 +140,12 @@ SOURCE_DIR="$(find "$WORK/unpacked" -mindepth 1 -maxdepth 1 -type d -print -quit
 test -n "$SOURCE_DIR" || { echo "pygame-ce source unpack failed" >&2; exit 7; }
 echo "pygame-ce source: $SOURCE_DIR"
 
+# Upstream meson.build rejects Android outright; patch that one block
+# (fails loudly if upstream text changes). Freetype and MIDI are disabled
+# below because no Android builds of those libraries are provisioned;
+# pygame.font still works through SDL_ttf.
+"$PY" "$PACKAGING/patch_pygame_android.py" "$SOURCE_DIR"
+
 echo "==> Building wheel with cibuildwheel (android/arm64_v8a, $PY_TAG)"
 "$PY" -c 'import cibuildwheel' 2>/dev/null || "$PY" -m pip install --disable-pip-version-check 'cibuildwheel==4.2.1'
 "$PY" -c 'import wheel' 2>/dev/null || "$PY" -m pip install --disable-pip-version-check wheel
@@ -151,6 +159,8 @@ export CIBW_BUILD_VERBOSITY=1
 # below (plain .libs/*.so + $ORIGIN/../.libs RUNPATH), which cibuildwheel's
 # auditwheel-style repair would rename to hashed library file names.
 export CIBW_REPAIR_WHEEL_COMMAND=''
+export CIBW_XBUILD_TOOLS_ANDROID='ninja'
+export CIBW_CONFIG_SETTINGS_ANDROID='setup-args=-Dfreetype=disabled setup-args=-Dmidi=disabled'
 export CIBW_ENVIRONMENT_ANDROID="PKG_CONFIG_PATH=$SYSROOT/lib/pkgconfig SDL2_DIR=$SYSROOT"
 "$PY" -m cibuildwheel "$SOURCE_DIR" --platform android --archs arm64_v8a --output-dir "$OUT"
 
