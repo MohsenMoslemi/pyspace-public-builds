@@ -149,7 +149,10 @@ cmake -S "$WORK/freetype-src" -B "$WORK/freetype-build" \
 cmake --build "$WORK/freetype-build" -j"$(nproc)"
 cmake --install "$WORK/freetype-build"
 test -f "$SYSROOT/lib/pkgconfig/freetype2.pc" || { echo "freetype2.pc missing after FreeType install" >&2; exit 6; }
-test -f "$SYSROOT/include/ft2build.h" || { echo "ft2build.h missing after FreeType install" >&2; exit 6; }
+if [[ ! -f "$SYSROOT/include/ft2build.h" && ! -f "$SYSROOT/include/freetype2/ft2build.h" ]]; then
+  echo "ft2build.h missing after FreeType install" >&2
+  exit 6
+fi
 echo "FreeType installed into sysroot"
 
 echo "==> Fetching pygame-ce sdist"
