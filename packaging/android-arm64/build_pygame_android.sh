@@ -153,6 +153,15 @@ if [[ ! -f "$SYSROOT/include/ft2build.h" && ! -f "$SYSROOT/include/freetype2/ft2
   echo "ft2build.h missing after FreeType install" >&2
   exit 6
 fi
+# FreeType's generated freetype2.pc declares Requires.private: zlib.
+# With pkg-config restricted to this sysroot that requirement cannot
+# resolve, so provide the NDK's zlib.pc and drop the private requirement
+# (the Android linker finds -lz in the NDK sysroot regardless).
+ZLIB_PC="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot" -name 'zlib.pc' -print -quit)"
+if [[ -n "$ZLIB_PC" ]]; then
+  cp -a "$ZLIB_PC" "$SYSROOT/lib/pkgconfig/zlib.pc"
+fi
+sed -i '/^Requires\.private:/d' "$SYSROOT/lib/pkgconfig/freetype2.pc"
 echo "FreeType installed into sysroot"
 
 echo "==> Fetching pygame-ce sdist"
