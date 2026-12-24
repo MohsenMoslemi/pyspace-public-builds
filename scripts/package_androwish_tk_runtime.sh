@@ -123,7 +123,9 @@ TK_SYMBOLS="$WORK/tk-dynamic-symbols.txt"
 "$NM" -D --defined-only "$RUNTIME_DIR/lib/libtcl.so" > "$TCL_SYMBOLS"
 "$NM" -D --defined-only "$RUNTIME_DIR/lib/libtk.so" > "$TK_SYMBOLS"
 echo "Tcl dynamic symbols matching Tcl_Init / Tcl_CreateInterp:"
-grep -E 'Tcl_(Init|CreateInterp)(@[^[:space:]]*)?
+grep -E 'Tcl_(Init|CreateInterp)(@[^[:space:]]*)?$' "$TCL_SYMBOLS" || true
+echo "Tk dynamic symbols matching Tk_Init / Tk_CreateInterp:"
+grep -E 'Tk_(Init|CreateInterp)(@[^[:space:]]*)?$' "$TK_SYMBOLS" || true
 
 if [[ -n "$TCL_SOURCE" ]]; then
   test -s "$TCL_SOURCE/license.terms"
