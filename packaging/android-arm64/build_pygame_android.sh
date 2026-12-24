@@ -117,6 +117,41 @@ write_pc SDL2_image SDL2_image
 write_pc SDL2_ttf SDL2_ttf
 write_pc SDL2_mixer SDL2_mixer
 
+# FreeType is not part of the Kivy wheel's SDL payload (SDL_ttf links it
+# statically), but pygame's _freetype module links it directly. Build it
+# for Android into the same sysroot so meson finds our freetype2.pc and
+# the surgery step bundles libfreetype.so alongside the SDL libraries.
+# Host pkg-config must not leak in: a host FreeType was found in an
+# earlier run and its glibc headers broke the Android cross compile
+# (bits/wordsize.h). PKG_CONFIG_LIBDIR below restricts the search to
+# this sysroot only.
+FREETYPE_VERSION="${FREETYPE_VERSION:-2.13.3}"
+echo "==> Building FreeType $FREETYPE_VERSION for Android"
+: "${ANDROID_NDK_HOME:?ANDROID_NDK_HOME is required to build FreeType}"
+command -v cmake >/dev/null 2>&1 || { echo "cmake is required (install it in the workflow host-tools step)" >&2; exit 3; }
+curl -fL --retry 3 -o "$WORK/freetype.tar.gz" "https://download.savannah.gnu.org/releases/freetype/freetype-$FREETYPE_VERSION.tar.gz"
+rm -rf "$WORK/freetype-src" "$WORK/freetype-build"
+mkdir -p "$WORK/freetype-src"
+tar -xzf "$WORK/freetype.tar.gz" -C "$WORK/freetype-src" --strip-components=1
+cmake -S "$WORK/freetype-src" -B "$WORK/freetype-build" \
+  -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=arm64-v8a \
+  -DANDROID_PLATFORM=android-30 \
+  -DCMAKE_INSTALL_PREFIX="$SYSROOT" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_SHARED_LIBS=ON \
+  -DFREETYPE_DISABLE_HARFBUZZ=ON \
+  -DFT_DISABLE_HARFBUZZ=ON \
+  -DFT_DISABLE_BROTLI=ON \
+  -DFT_DISABLE_BZIP2=ON \
+  -DFT_DISABLE_PNG=ON \
+  -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+cmake --build "$WORK/freetype-build" -j"$(nproc)"
+cmake --install "$WORK/freetype-build"
+test -f "$SYSROOT/lib/pkgconfig/freetype2.pc" || { echo "freetype2.pc missing after FreeType install" >&2; exit 6; }
+test -f "$SYSROOT/include/ft2build.h" || { echo "ft2build.h missing after FreeType install" >&2; exit 6; }
+echo "FreeType installed into sysroot"
+
 echo "==> Fetching pygame-ce sdist"
 META="$("$PY" "$PACKAGING/fetch_sdist.py" pygame-ce "$PYGAME_VERSION" "$WORK/source")"
 SDIST="$("$PY" -c 'import json,sys; print(json.loads(sys.argv[1])["path"])' "$META")"
@@ -162,8 +197,8 @@ export CIBW_BUILD_VERBOSITY=1
 # auditwheel-style repair would rename to hashed library file names.
 export CIBW_REPAIR_WHEEL_COMMAND=''
 export CIBW_XBUILD_TOOLS_ANDROID='ninja'
-export CIBW_CONFIG_SETTINGS_ANDROID='setup-args=-Dfreetype=disabled setup-args=-Dmidi=disabled'
-export CIBW_ENVIRONMENT_ANDROID="PKG_CONFIG_PATH=$SYSROOT/lib/pkgconfig SDL2_DIR=$SYSROOT"
+export CIBW_CONFIG_SETTINGS_ANDROID='setup-args=-Dmidi=disabled'
+export CIBW_ENVIRONMENT_ANDROID="PKG_CONFIG_PATH=$SYSROOT/lib/pkgconfig PKG_CONFIG_LIBDIR=$SYSROOT/lib/pkgconfig SDL2_DIR=$SYSROOT"
 # cibuildwheel downloads the target CPython from Maven Central, which
 # intermittently rate-limits CI runners (HTTP 429); a failure there
 # happens seconds in, before any real compile work, so retry the whole
@@ -199,27 +234,38 @@ with zipfile.ZipFile(wheel_path) as zf:
     zf.extractall(work)
 libs_dir = work / ".libs"
 libs_dir.mkdir(exist_ok=True)
-for so in sorted(sysroot_lib.glob("*.so")):
+for so in sorted(p for p in sysroot_lib.iterdir() if ".so" in p.name):
     shutil.copy2(so, libs_dir / so.name)
     print(f"  .libs/{so.name}")
+    if so.is_symlink():
+        resolved = so.resolve()
+        if resolved.name != so.name and not (libs_dir / resolved.name).exists():
+            shutil.copy2(resolved, libs_dir / resolved.name)
+            print(f"  .libs/{resolved.name} (versioned soname target)")
 digest = hashlib.sha256((libs_dir / "libSDL2.so").read_bytes()).hexdigest()
 if digest != expected_sha:
     raise SystemExit(f".libs/libSDL2.so SHA-256 mismatch after surgery: {digest} != {expected_sha}")
-canonical = {so.name for so in libs_dir.glob("*.so")}
+canonical = {p.name for p in libs_dir.iterdir() if p.is_file() and ".so" in p.name}
+
+def canonical_target(lib):
+    if lib in canonical:
+        return lib
+    matches = [c for c in canonical if lib.startswith(c + ".") or c.startswith(lib + ".")]
+    return sorted(matches, key=len)[0] if matches else None
+
 extensions = sorted(work.rglob("*.so"))
 if not extensions:
     raise SystemExit("no extension modules found in wheel")
 for ext in extensions:
+    # Never patchelf the bundled libraries themselves: libSDL2.so is
+    # verified by exact SHA-256 in the app at load time.
     if libs_dir in ext.parents:
         continue
     needed = subprocess.run(
         ["readelf", "-d", str(ext)], capture_output=True, text=True, check=False
     ).stdout
     for lib in re.findall(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]", needed):
-        target = None
-        if lib.startswith("libSDL2"):
-            base = re.match(r"(libSDL2(?:_[a-z]+)?)\.so", lib).group(1) + ".so"
-            target = base if base in canonical else None
+        target = canonical_target(lib)
         if target and target != lib:
             print(f"  {ext.name}: {lib} -> {target}")
             subprocess.run(["patchelf", "--replace-needed", lib, target, str(ext)], check=True)
