@@ -286,6 +286,7 @@ for ext in extensions:
     )
     print(f"  {ext.relative_to(work)}: RUNPATH=$ORIGIN/../.libs")
 
+(work / "packed").mkdir(parents=True, exist_ok=True)
 subprocess.run([sys.executable, "-m", "wheel", "pack", str(work), "--dest-dir", str(work / "packed")], check=True)
 packed = sorted((work / "packed").glob("*.whl"))
 if len(packed) != 1:
