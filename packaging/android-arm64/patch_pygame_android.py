@@ -48,3 +48,20 @@ if count != 1:
     )
 meson_file.write_text(content.replace(rejected, allowed), encoding="utf-8")
 print("patched pygame-ce meson.build: Android platform allowed")
+
+# The pypm (portmidi) extension is built whenever a portmidi dependency
+# is found, including a host one leaking into the cross build (its
+# glibc headers then break the Android compile). PySpace does not ship
+# portmidi, so never build pypm on Android; pygame.midi stays unavailable
+# rather than failing the whole wheel.
+src_c_file = source / "src_c" / "meson.build"
+src_c_content = src_c_file.read_text(encoding="utf-8")
+pypm_guard = "if portmidi_dep.found()\n    pypm = py.extension_module("
+pypm_allowed = "if portmidi_dep.found() and plat != 'android'\n    pypm = py.extension_module("
+count = src_c_content.count(pypm_guard)
+if count != 1:
+    raise SystemExit(
+        f"Expected exactly one pypm guard in src_c/meson.build, found {count}."
+    )
+src_c_file.write_text(src_c_content.replace(pypm_guard, pypm_allowed), encoding="utf-8")
+print("patched src_c/meson.build: pypm (portmidi) skipped on Android")
